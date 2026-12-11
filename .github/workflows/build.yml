@@ -1,0 +1,51 @@
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label"
+        required: true
+        default: "dev"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Fetch sources
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SRC_REPO }}
+          ssh-key: ${{ secrets.SRC_KEY }}
+          path: src
+          persist-credentials: false
+      - name: Tools
+        run: brew install xcodegen ninja > /dev/null 2>&1 || true
+      - name: Build
+        env:
+          FILE_KEY: ${{ secrets.FILE_KEY }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set +e
+          bash src/ios/build-ipa.sh "$VERSION" > build.log 2>&1
+          rc=$?
+          OSSL="$(brew --prefix openssl@3 2>/dev/null)/bin/openssl"
+          [ -x "$OSSL" ] || OSSL=openssl
+          mkdir out
+          "$OSSL" enc -aes-256-cbc -pbkdf2 -salt -pass env:FILE_KEY -in build.log -out out/log.bin
+          ipa=$(ls src/build-ios/*.ipa 2>/dev/null | head -1)
+          [ -n "$ipa" ] && "$OSSL" enc -aes-256-cbc -pbkdf2 -salt -pass env:FILE_KEY -in "$ipa" -out out/app.bin
+          echo "$rc" > out/result.txt
+          echo "result: $rc"
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: output
+          path: out
+          retention-days: 3
+      - name: Result
+        run: exit "$(cat out/result.txt)"
